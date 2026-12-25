@@ -5,6 +5,17 @@ const MIME = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", gif:"image/
 function extOf(name){ const m=String(name).toLowerCase().match(/\.([a-z0-9]+)$/); return m?m[1]:""; }
 function mimeOf(name){ return MIME[extOf(name)] || "application/octet-stream"; }
 function previewable(name){ return !!MIME[extOf(name)]; }
+async function setMenuButton(cfg, origin) {
+  if (!cfg.token || !cfg.chat_id) return false;
+  try {
+    const r = await fetch("https://api.telegram.org/bot" + cfg.token + "/setChatMenuButton", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: cfg.chat_id, menu_button: { type: "web_app", text: "网盘", web_app: { url: origin + "/" } } }),
+    });
+    const d = await r.json().catch(() => ({}));
+    return !!d.ok;
+  } catch { return false; }
+}
 
 async function authToken(env) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.PASSWORD + ":tg-drive"));
@@ -56,13 +67,23 @@ export default {
         const upd = await req.json().catch(() => ({}));
         const msg = upd.message;
         const cfg = await tgConfig(env);
-        if (msg && msg.chat && cfg.token && !cfg.chat_id) {
-          cfg.chat_id = String(msg.chat.id);
-          await env.DRIVE_KV.put("config:tg", JSON.stringify(cfg));
-          await fetch("https://api.telegram.org/bot" + cfg.token + "/sendMessage", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ chat_id: cfg.chat_id, text: "TG 网盘已绑定，可以回去上传文件了。" }),
-          }).catch(() => {});
+        if (msg && msg.chat && cfg.token) {
+          const first = !cfg.chat_id;
+          if (first) {
+            cfg.chat_id = String(msg.chat.id);
+            await env.DRIVE_KV.put("config:tg", JSON.stringify(cfg));
+          }
+          if (first || (msg.text || "").startsWith("/start")) {
+            await setMenuButton(cfg, url.origin);
+            await fetch("https://api.telegram.org/bot" + cfg.token + "/sendMessage", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                chat_id: msg.chat.id,
+                text: first ? "TG 网盘已绑定，点下面打开。" : "TG 网盘，点下面打开。",
+                reply_markup: { inline_keyboard: [[{ text: "打开网盘", web_app: { url: url.origin + "/" } }]] },
+              }),
+            }).catch(() => {});
+          }
         }
         return json({ ok: true });
       }
@@ -87,7 +108,8 @@ export default {
             }
           } catch {}
         }
-        return json({ configured: !!cfg.token, bound: !!cfg.chat_id, bot: cfg.bot || null });
+        const menu = cfg.token && cfg.chat_id ? await setMenuButton(cfg, url.origin) : false;
+        return json({ configured: !!cfg.token, bound: !!cfg.chat_id, bot: cfg.bot || null, menu });
       }
       if (req.method === "POST" && url.pathname === "/api/setup") {
         const data = await req.json().catch(() => ({}));
@@ -137,6 +159,16 @@ export default {
           name: String(data.name).slice(0, 200), size, created: Date.now(), chunks: data.chunks,
         }));
         return json({ ok: true, id, size });
+      }
+      if (req.method === "POST" && url.pathname === "/api/rename") {
+        const data = await req.json().catch(() => ({}));
+        const name = String(data.name || "").trim().slice(0, 200);
+        if (!name) return json({ error: "名字不能为空" }, 400);
+        const v = await env.DRIVE_KV.get("file:" + data.id, "json");
+        if (!v) return json({ error: "文件不存在" }, 404);
+        v.name = name;
+        await env.DRIVE_KV.put("file:" + data.id, JSON.stringify(v));
+        return json({ ok: true, name });
       }
       if (req.method === "POST" && url.pathname === "/api/delete") {
         const data = await req.json().catch(() => ({}));
@@ -222,8 +254,17 @@ const PAGE = `<!DOCTYPE html>
 <input type="file" id="picker" multiple hidden>
 <div id="bar"><div id="fill"></div></div><div id="status"></div>
 <input type="search" id="q" placeholder="搜索文件…">
+<div style="display:flex;gap:8px;margin-top:10px;align-items:center">
+<select id="sort" style="background:#1c1c1c;border:1px solid #333;color:#eee;border-radius:9px;padding:7px">
+<option value="new">最新在前</option><option value="old">最旧在前</option>
+<option value="big">最大在前</option><option value="name">按名字</option></select>
+<button id="selAll">全选</button>
+<button id="delSel" class="del" style="display:none"></button>
+</div>
 <div id="list"></div>
-</div><script>
+</div><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>if(window.Telegram&&Telegram.WebApp){Telegram.WebApp.ready();Telegram.WebApp.expand();}</script>
+<script>
 const CHUNK=${CHUNK};
 let pw=localStorage.getItem('tgdrive_pw')||'';
 let files=[];
@@ -244,20 +285,37 @@ async function load(){
   const d=await api('/api/list');files=d.files;render();
   $('total').textContent=files.length+' 个文件 · 共 '+fmt(files.reduce((s,f)=>s+f.size,0));
 }
+const selected=new Set();
+function updateSelBar(){
+  const b=$('delSel');
+  b.style.display=selected.size?'':'none';
+  b.textContent='删除选中（'+selected.size+'）';
+}
 function render(){
   const q=$('q').value.toLowerCase();
+  const mode=$('sort').value;
+  const sorted=[...files].sort((a,b)=>mode==='old'?a.created-b.created:
+    mode==='big'?b.size-a.size:mode==='name'?a.name.localeCompare(b.name):b.created-a.created);
   $('list').innerHTML='';
-  for(const f of files){
+  for(const f of sorted){
     if(q&&!f.name.toLowerCase().includes(q))continue;
     const div=document.createElement('div');div.className='file';
     div.innerHTML='<div class="info"><div class="name"></div><div class="meta">'+fmt(f.size)+' · '+
       new Date(f.created).toLocaleString()+(f.chunks>1?' · '+f.chunks+' 片':'')+'</div></div>';
     div.querySelector('.name').textContent=f.name;
+    const cb=document.createElement('input');cb.type='checkbox';cb.checked=selected.has(f.id);
+    cb.style.cssText='width:18px;height:18px;flex:none';
+    cb.onchange=()=>{cb.checked?selected.add(f.id):selected.delete(f.id);updateSelBar()};
+    div.prepend(cb);
     const a=document.createElement('a');a.className='btn';a.textContent='下载';a.href='/d/'+f.id;
     const del=document.createElement('button');del.className='del';del.textContent='删除';
     del.onclick=async()=>{if(!confirm('删掉 '+f.name+'？'))return;
       await api('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:f.id})});load()};
-    div.append(a,del);$('list').append(div);
+    const ren=document.createElement('button');ren.textContent='改名';
+    ren.onclick=async()=>{const n=prompt('新名字',f.name);if(!n||n===f.name)return;
+      await api('/api/rename',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({id:f.id,name:n})});load()};
+    div.append(a,ren,del);$('list').append(div);
   }
   if(!$('list').children.length)$('list').innerHTML='<p style="color:#777">没有文件</p>';
 }
@@ -285,6 +343,14 @@ $('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('over')};
 $('drop').ondragleave=()=>$('drop').classList.remove('over');
 $('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('over');uploadAll([...e.dataTransfer.files])};
 $('q').oninput=render;
+$('sort').onchange=render;
+$('selAll').onclick=()=>{const q=$('q').value.toLowerCase();
+  for(const f of files)if(!q||f.name.toLowerCase().includes(q))selected.add(f.id);
+  render();updateSelBar()};
+$('delSel').onclick=async()=>{if(!selected.size||!confirm('删掉选中的 '+selected.size+' 个文件？'))return;
+  for(const id of [...selected])await api('/api/delete',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}).catch(()=>{});
+  selected.clear();updateSelBar();load()};
 async function boot(){
   await login();
   const st=await api('/api/status');
