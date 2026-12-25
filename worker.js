@@ -122,7 +122,7 @@ export default {
         const form = new FormData();
         form.append("chat_id", (await tgConfig(env)).chat_id);
         form.append("disable_notification", "true");
-        form.append("document", blob, name);
+        form.append("document", new Blob([blob], { type: mimeOf(name) }), name);
         const msg = await tg(env, "sendDocument", { method: "POST", body: form });
         return json({ file_id: msg.document.file_id, message_id: msg.message_id, size: blob.size });
       }
