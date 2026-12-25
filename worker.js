@@ -64,7 +64,25 @@ export default {
       }
       if (!(await authed(req, env))) return json({ error: "未登录" }, 403);
       if (req.method === "GET" && url.pathname === "/api/status") {
-        const cfg = await tgConfig(env);
+        let cfg = await tgConfig(env);
+        if (cfg.token && !cfg.chat_id) {
+          // Fallback binding: if the webhook missed the /start, poll getUpdates.
+          try {
+            await fetch("https://api.telegram.org/bot" + cfg.token + "/deleteWebhook");
+            const r = await fetch("https://api.telegram.org/bot" + cfg.token + "/getUpdates");
+            const data = await r.json().catch(() => ({}));
+            const upd = (data.result || []).find((u) => u.message && u.message.chat);
+            if (upd) {
+              cfg = { ...cfg, chat_id: String(upd.message.chat.id) };
+              await env.DRIVE_KV.put("config:tg", JSON.stringify(cfg));
+            } else {
+              await fetch("https://api.telegram.org/bot" + cfg.token + "/setWebhook", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ url: url.origin + "/tg-webhook" }),
+              });
+            }
+          } catch {}
+        }
         return json({ configured: !!cfg.token, bound: !!cfg.chat_id, bot: cfg.bot || null });
       }
       if (req.method === "POST" && url.pathname === "/api/setup") {
