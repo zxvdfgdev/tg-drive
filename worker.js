@@ -1,6 +1,10 @@
 // TG Drive: personal netdisk, files stored as Telegram bot documents (19MB chunks),
 // index in KV. GUI at /, download at /d/<id>.
 const CHUNK = 19 * 1024 * 1024;
+const MIME = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", gif:"image/gif", webp:"image/webp", heic:"image/heic", mp4:"video/mp4", mov:"video/quicktime", mp3:"audio/mpeg", m4a:"audio/mp4", pdf:"application/pdf", txt:"text/plain; charset=utf-8" };
+function extOf(name){ const m=String(name).toLowerCase().match(/\.([a-z0-9]+)$/); return m?m[1]:""; }
+function mimeOf(name){ return MIME[extOf(name)] || "application/octet-stream"; }
+function previewable(name){ return !!MIME[extOf(name)]; }
 
 async function authToken(env) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.PASSWORD + ":tg-drive"));
@@ -174,9 +178,9 @@ export default {
         ctx.waitUntil(pump);
         return new Response(readable, {
           headers: {
-            "Content-Type": "application/octet-stream",
+            "Content-Type": mimeOf(v.name),
             "Content-Length": String(v.size),
-            "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(v.name),
+            "Content-Disposition": (previewable(v.name) ? "inline" : "attachment") + "; filename*=UTF-8''" + encodeURIComponent(v.name),
             "Cache-Control": "no-store",
           },
         });
