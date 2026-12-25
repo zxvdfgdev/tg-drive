@@ -263,7 +263,7 @@ async function upload(file){
   for(let i=0;i<total;i++){
     const part=file.slice(i*CHUNK,(i+1)*CHUNK);
     $('status').textContent='上传 '+file.name+'（'+(i+1)+'/'+total+' 片）';
-    const name=(file.name+'.part'+String(i+1).padStart(3,'0')).slice(0,120);
+    const name=(total===1?file.name:file.name+'.part'+String(i+1).padStart(3,'0')).slice(0,120);
     chunks.push(await api('/api/chunk?name='+encodeURIComponent(name),{method:'POST',body:part}));
     $('fill').style.width=((i+1)/total*100)+'%';
   }
